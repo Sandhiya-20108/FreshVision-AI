@@ -2,6 +2,8 @@
 
 **AI-Based Food Freshness Estimation Using Image Feature Learning**
 
+🌐 **Live Demo:** https://freshvision-ai.streamlit.app/
+
 FreshVision AI is a full-stack Python + Streamlit + PyTorch web application that classifies fruit images as **Fresh** or **Rotten** using transfer learning with `MobileNetV2`, while optionally logging prediction history and deduplicated image files to **MongoDB Atlas**.
 
 ---
