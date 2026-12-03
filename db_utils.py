@@ -177,3 +177,110 @@ def fetch_prediction_history(limit: int = 20) -> tuple[list[dict[str, Any]], str
     finally:
         if client is not None:
             client.close()
+
+
+def fetch_prediction_analytics(recent_limit: int = 10) -> tuple[dict[str, Any], str | None]:
+    """Compute read-only analytics and recent statistics from MongoDB `prediction_history`."""
+    empty_stats: dict[str, Any] = {
+        "total_count": 0,
+        "fresh_count": 0,
+        "rotten_count": 0,
+        "avg_confidence": 0.0,
+        "recent_avg_confidence": 0.0,
+        "latest_timestamp": None,
+        "recent_records": [],
+    }
+    try:
+        uri, db_name, history_col_name = _get_mongo_settings()
+    except Exception as exc:
+        return empty_stats, _sanitize_error(exc)
+
+    client: MongoClient | None = None
+    try:
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
+        db = client[db_name]
+        history_col = db[history_col_name]
+
+        agg_pipeline = [
+            {
+                "$group": {
+                    "_id": None,
+                    "total_count": {"$sum": 1},
+                    "fresh_count": {
+                        "$sum": {"$cond": [{"$eq": ["$prediction", "fresh"]}, 1, 0]}
+                    },
+                    "rotten_count": {
+                        "$sum": {"$cond": [{"$eq": ["$prediction", "rotten"]}, 1, 0]}
+                    },
+                    "avg_confidence": {"$avg": "$confidence_percent"},
+                }
+            }
+        ]
+        agg_results = list(history_col.aggregate(agg_pipeline))
+        if not agg_results:
+            return empty_stats, None
+
+        summary = agg_results[0]
+        recent_cursor = (
+            history_col.find(
+                {},
+                {
+                    "_id": 0,
+                    "filename": 1,
+                    "prediction": 1,
+                    "confidence_percent": 1,
+                    "predicted_at": 1,
+                },
+            )
+            .sort("predicted_at", DESCENDING)
+            .limit(recent_limit)
+        )
+
+        recent_records: list[dict[str, Any]] = []
+        recent_conf_values: list[float] = []
+        latest_ts: str | None = None
+
+        for doc in recent_cursor:
+            ts = doc.get("predicted_at")
+            ts_str = (
+                ts.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                if isinstance(ts, datetime)
+                else str(ts or "")
+            )
+            if latest_ts is None and ts_str:
+                latest_ts = ts_str
+
+            conf_val = float(doc.get("confidence_percent", 0.0) or 0.0)
+            recent_conf_values.append(conf_val)
+            recent_records.append(
+                {
+                    "Filename": doc.get("filename", ""),
+                    "Prediction": str(doc.get("prediction", "")).capitalize(),
+                    "Confidence (%)": round(conf_val, 2),
+                    "Timestamp": ts_str,
+                }
+            )
+
+        recent_avg = (
+            round(sum(recent_conf_values) / len(recent_conf_values), 2)
+            if recent_conf_values
+            else 0.0
+        )
+
+        return (
+            {
+                "total_count": int(summary.get("total_count", 0)),
+                "fresh_count": int(summary.get("fresh_count", 0)),
+                "rotten_count": int(summary.get("rotten_count", 0)),
+                "avg_confidence": round(float(summary.get("avg_confidence", 0.0) or 0.0), 2),
+                "recent_avg_confidence": recent_avg,
+                "latest_timestamp": latest_ts,
+                "recent_records": recent_records,
+            },
+            None,
+        )
+    except Exception as exc:
+        return empty_stats, _sanitize_error(exc)
+    finally:
+        if client is not None:
+            client.close()
