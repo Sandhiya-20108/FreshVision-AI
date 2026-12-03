@@ -12,6 +12,7 @@ from gridfs import GridFS
 from pymongo import DESCENDING, MongoClient
 
 DEFAULT_DB_NAME = "freshvision_ai"
+DEFAULT_DATASET_COLLECTION = "dataset_images"
 DEFAULT_HISTORY_COLLECTION = "prediction_history"
 
 
@@ -23,15 +24,39 @@ def _sanitize_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg}"
 
 
+def _get_config_value(key: str, default: str = "") -> str:
+    """Read a config value from environment/.env first, then top-level Streamlit Secrets."""
+    env_val = os.environ.get(key, "").strip()
+    if env_val:
+        return env_val
+
+    try:
+        import streamlit as st
+
+        if key in st.secrets:
+            secret_val = str(st.secrets[key]).strip()
+            if secret_val:
+                return secret_val
+    except Exception:
+        # Running outside Streamlit or no secrets.toml configured.
+        pass
+
+    return default
+
+
 def _get_mongo_settings() -> tuple[str, str, str]:
-    """Load MongoDB Atlas URI, database name, and history collection from environment."""
+    """Load MongoDB Atlas URI, database name, and history collection safely."""
     load_dotenv()
-    uri = os.environ.get("MONGODB_URI", "").strip()
+    uri = _get_config_value("MONGODB_URI")
     if not uri:
-        raise EnvironmentError("MONGODB_URI is not configured in environment or .env.")
-    db_name = os.environ.get("MONGODB_DB", DEFAULT_DB_NAME).strip() or DEFAULT_DB_NAME
+        raise EnvironmentError(
+            "MONGODB_URI is not configured in environment, .env, or Streamlit Secrets."
+        )
+    db_name = _get_config_value("MONGODB_DB", DEFAULT_DB_NAME) or DEFAULT_DB_NAME
+    # Keep dataset collection key supported without altering prediction history collection.
+    _ = _get_config_value("MONGODB_COLLECTION", DEFAULT_DATASET_COLLECTION)
     history_col = (
-        os.environ.get("MONGODB_HISTORY_COLLECTION", DEFAULT_HISTORY_COLLECTION).strip()
+        _get_config_value("MONGODB_HISTORY_COLLECTION", DEFAULT_HISTORY_COLLECTION)
         or DEFAULT_HISTORY_COLLECTION
     )
     return uri, db_name, history_col
