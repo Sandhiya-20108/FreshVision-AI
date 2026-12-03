@@ -1,0 +1,8 @@
+.env
+.env.txt
+venv/
+__pycache__/
+*.pyc
+dataset/
+models/*
+!models/freshvision_model.pth
