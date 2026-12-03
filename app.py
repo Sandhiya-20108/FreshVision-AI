@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import streamlit as st
 
 st.set_page_config(
@@ -25,7 +27,11 @@ except ModuleNotFoundError as exc:
     MISSING_DEP_ERROR = str(exc)
 
 try:
-    from db_utils import fetch_prediction_history, save_prediction_record
+    from db_utils import (
+        fetch_prediction_analytics,
+        fetch_prediction_history,
+        save_prediction_record,
+    )
 
     DB_MODULE_AVAILABLE = True
 except ModuleNotFoundError:
@@ -69,7 +75,7 @@ def inject_subtle_styles() -> None:
             from { opacity: 0; transform: translateY(8px); }
             to { opacity: 1; transform: translateY(0); }
         }
-        .st-key-upload_card, .st-key-result_card, .st-key-step_1, .st-key-step_2, .st-key-step_3, .st-key-about_card, .st-key-history_card {
+        .st-key-upload_card, .st-key-result_card, .st-key-step_1, .st-key-step_2, .st-key-step_3, .st-key-about_card, .st-key-history_card, .st-key-analytics_card, .st-key-recent_stats_card {
             background-color: #FFFFFF;
             box-shadow: 0 10px 30px rgba(31, 41, 55, 0.06);
             border-radius: 20px;
@@ -144,7 +150,7 @@ def render_navigation() -> str:
         with controls_col:
             selected = st.segmented_control(
                 "Navigation",
-                options=["Home", "How It Works", "About"],
+                options=["Home", "Analytics", "How It Works", "About"],
                 default=st.session_state.nav_page,
                 key="nav_control",
                 label_visibility="collapsed",
@@ -487,12 +493,205 @@ def render_prediction_history() -> None:
             st.caption("No predictions saved to MongoDB Atlas yet. Analyze an image above to record history.")
             return
 
-        st.dataframe(
-            rows,
-            alt="Recent food freshness predictions saved in MongoDB Atlas",
-            width="stretch",
-            hide_index=True,
+        columns = [
+            "Filename",
+            "Prediction",
+            "Confidence (%)",
+            "Fruit Class",
+            "GridFS ID",
+            "Timestamp",
+        ]
+        header_html = "".join(
+            f"<th style='text-align:left;padding:10px 12px;border-bottom:2px solid #E5E7EB;color:#1F2937;font-size:0.85rem;font-weight:600;white-space:nowrap;'>{html.escape(col)}</th>"
+            for col in columns
         )
+
+        body_rows: list[str] = []
+        for row in rows:
+            pred_raw = str(row.get("Prediction", ""))
+            pred_esc = html.escape(pred_raw)
+            is_fresh = pred_raw.lower() == "fresh"
+            badge_bg = "#EEF6EE" if is_fresh else "#FDECEC"
+            badge_fg = "#1B5E20" if is_fresh else "#B71C1C"
+            badge_html = (
+                f"<span style='display:inline-block;padding:2px 10px;border-radius:999px;"
+                f"background:{badge_bg};color:{badge_fg};font-weight:600;font-size:0.82rem;'>"
+                f"{pred_esc}</span>"
+            )
+
+            conf_val = row.get("Confidence (%)", 0.0)
+            conf_str = html.escape(
+                f"{float(conf_val):.2f}%" if isinstance(conf_val, (int, float)) else str(conf_val)
+            )
+            filename_esc = html.escape(str(row.get("Filename", "")))
+            fruit_esc = html.escape(str(row.get("Fruit Class", "")))
+            gridfs_esc = html.escape(str(row.get("GridFS ID", "")))
+            ts_esc = html.escape(str(row.get("Timestamp", "")))
+
+            cell_style = "padding:10px 12px;border-bottom:1px solid #F1F5F9;color:#1F2937;font-size:0.88rem;white-space:nowrap;"
+            body_rows.append(
+                "<tr>"
+                f"<td style='{cell_style}'>{filename_esc}</td>"
+                f"<td style='{cell_style}'>{badge_html}</td>"
+                f"<td style='{cell_style}'>{conf_str}</td>"
+                f"<td style='{cell_style}'>{fruit_esc}</td>"
+                f"<td style='{cell_style}font-family:monospace;font-size:0.8rem;color:#4B5563;'>{gridfs_esc}</td>"
+                f"<td style='{cell_style}color:#4B5563;'>{ts_esc}</td>"
+                "</tr>"
+            )
+
+        table_html = (
+            "<div style='overflow-x:auto;border:1px solid #E5E7EB;border-radius:12px;background:#FFFFFF;'>"
+            "<table style='width:100%;border-collapse:collapse;'>"
+            f"<thead style='background:#FBFBF7;'><tr>{header_html}</tr></thead>"
+            f"<tbody>{''.join(body_rows)}</tbody>"
+            "</table>"
+            "</div>"
+        )
+        st.markdown(table_html, unsafe_allow_html=True)
+
+
+def render_analytics_dashboard() -> None:
+    """Render the MongoDB-backed Analytics Dashboard for Fresh vs Rotten predictions."""
+    st.space("small")
+    with st.container(border=True, key="analytics_card"):
+        header_row = st.container(
+            horizontal=True,
+            vertical_alignment="center",
+            horizontal_alignment="distribute",
+        )
+        with header_row:
+            st.subheader("Analytics dashboard", icon=":material/bar_chart:")
+            st.button(
+                "Refresh analytics",
+                icon=":material/refresh:",
+                key="refresh_analytics_btn",
+            )
+
+        st.caption(
+            "Live statistics aggregated from MongoDB Atlas (`prediction_history`)."
+        )
+
+        if not DB_MODULE_AVAILABLE:
+            st.info(
+                "MongoDB integration packages (`pymongo`, `python-dotenv`) are not installed.",
+                title="Database unavailable",
+            )
+            return
+
+        stats, db_err = fetch_prediction_analytics(recent_limit=10)
+        if db_err:
+            st.warning(
+                f"Could not load analytics from MongoDB Atlas ({db_err}). "
+                "Local freshness predictions still work normally.",
+                title="MongoDB temporarily unavailable",
+            )
+            return
+
+        total = stats["total_count"]
+        if total == 0:
+            st.info(
+                "No predictions have been recorded in MongoDB yet. "
+                "Analyze a fruit or vegetable image on the Home page to populate analytics.",
+                title="No prediction history yet",
+            )
+            return
+
+        fresh_count = stats["fresh_count"]
+        rotten_count = stats["rotten_count"]
+        fresh_pct = (fresh_count / total) * 100.0
+        rotten_pct = (rotten_count / total) * 100.0
+
+        kpi_1, kpi_2, kpi_3, kpi_4 = st.columns(4, gap="medium")
+        with kpi_1:
+            st.metric("Total images analysed", f"{total}")
+        with kpi_2:
+            st.metric("Fresh predictions", f"{fresh_count}", delta=f"{fresh_pct:.1f}%")
+        with kpi_3:
+            st.metric("Rotten predictions", f"{rotten_count}", delta=f"{rotten_pct:.1f}%", delta_color="inverse")
+        with kpi_4:
+            st.metric("Average confidence", f"{stats['avg_confidence']:.2f}%")
+
+        st.space("small")
+        chart_col1, chart_col2 = st.columns(2, gap="large")
+
+        with chart_col1:
+            st.markdown("**Fresh vs Rotten distribution**")
+            donut_option = {
+                "tooltip": {"trigger": "item", "formatter": "{b}: {c} ({d}%)"},
+                "legend": {"bottom": 0},
+                "series": [
+                    {
+                        "name": "Freshness",
+                        "type": "pie",
+                        "radius": ["45%", "72%"],
+                        "avoidLabelOverlap": True,
+                        "itemStyle": {"borderRadius": 8, "borderColor": "#FFFFFF", "borderWidth": 2},
+                        "label": {"show": True, "formatter": "{b}: {d}%"},
+                        "data": [
+                            {"value": fresh_count, "name": "Fresh", "itemStyle": {"color": "#2E7D32"}},
+                            {"value": rotten_count, "name": "Rotten", "itemStyle": {"color": "#C62828"}},
+                        ],
+                    }
+                ],
+            }
+            st.echarts_chart(
+                donut_option,
+                height=320,
+                alt=f"Donut chart showing {fresh_count} Fresh and {rotten_count} Rotten predictions",
+            )
+
+        with chart_col2:
+            st.markdown("**Prediction counts by class**")
+            bar_option = {
+                "tooltip": {"trigger": "axis"},
+                "xAxis": {"type": "category", "data": ["Fresh", "Rotten"]},
+                "yAxis": {"type": "value", "minInterval": 1},
+                "series": [
+                    {
+                        "name": "Images",
+                        "type": "bar",
+                        "barWidth": "45%",
+                        "data": [
+                            {"value": fresh_count, "itemStyle": {"color": "#2E7D32", "borderRadius": [8, 8, 0, 0]}},
+                            {"value": rotten_count, "itemStyle": {"color": "#C62828", "borderRadius": [8, 8, 0, 0]}},
+                        ],
+                    }
+                ],
+            }
+            st.echarts_chart(
+                bar_option,
+                height=320,
+                alt=f"Bar chart comparing {fresh_count} Fresh versus {rotten_count} Rotten predictions",
+            )
+
+    st.space("medium")
+    with st.container(border=True, key="recent_stats_card"):
+        st.subheader("Recent prediction statistics", icon=":material/schedule:")
+        recent_records = stats["recent_records"]
+        r_col1, r_col2, r_col3 = st.columns(3, gap="medium")
+        with r_col1:
+            st.metric("Recent scans shown", f"{len(recent_records)}")
+        with r_col2:
+            st.metric("Recent avg confidence", f"{stats['recent_avg_confidence']:.2f}%")
+        with r_col3:
+            st.metric("Latest prediction", stats["latest_timestamp"] or "N/A")
+
+        st.space("small")
+        for idx, rec in enumerate(recent_records):
+            pred = rec["Prediction"]
+            badge_color = "green" if pred.lower() == "fresh" else "red"
+            row = st.container(
+                horizontal=True,
+                vertical_alignment="center",
+                horizontal_alignment="distribute",
+                key=f"recent_row_{idx}",
+            )
+            with row:
+                st.write(f"**{rec['Filename']}**")
+                st.badge(pred, color=badge_color)
+                st.write(f"{rec['Confidence (%)']:.2f}%")
+                st.caption(rec["Timestamp"])
 
 
 def render_footer() -> None:
@@ -528,6 +727,12 @@ is_model_ready = MODEL_PATH.is_file()
 
 if active_page == "Home":
     render_home(is_model_ready)
+elif active_page == "Analytics":
+    render_analytics_dashboard()
+    st.space("small")
+    if st.button("Go to Freshness Scanner", type="primary", icon=":material/photo_camera:"):
+        st.session_state.nav_page = "Home"
+        st.rerun()
 elif active_page == "How It Works":
     render_how_it_works()
     st.space("small")
