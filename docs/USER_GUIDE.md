@@ -160,3 +160,18 @@ Click **`Analytics`** in the top navigation bar to open the **Analytics dashboar
 | **`File size limit exceeded`** | Uploaded image exceeds `10 MB`. | Compress or resize the image below `10 MB` and re-upload. |
 | **`MongoDB temporarily unavailable` / `MONGODB_URI is not configured`** | `.env` or Streamlit Cloud Secrets are missing/misconfigured, or Atlas Network Access blocks the IP. | Add `MONGODB_URI`, `MONGODB_DB`, and `MONGODB_HISTORY_COLLECTION` to `.env` (local) or Streamlit Secrets (Cloud), and allow network access in MongoDB Atlas. |
 | **`Missing required Python package`** | Required dependencies are not installed in the active Python environment. | Activate `venv` and run `pip install -r requirements.txt`. |
+
+---
+
+## 12. Training & Dataset Quick Reference
+
+For developers or students retraining the `MobileNetV2` model locally:
+
+1. **Prepare the dataset** (`prepare_dataset.py` splits `3,200` fruit images into a stratified 80/20 train/validation split using seed `42`):
+   - `dataset/train/fresh/` (`1,280` images) and `dataset/train/rotten/` (`1,280` images)
+   - `dataset/val/fresh/` (`320` images) and `dataset/val/rotten/` (`320` images)
+2. **Train the model** (`train.py` freezes the `MobileNetV2` feature extractor by default and saves the best validation-accuracy checkpoint to `models/freshvision_model.pth`):
+   ```powershell
+   .\venv\Scripts\python.exe train.py --data-dir dataset --epochs 10 --batch-size 32 --lr 0.001
+   ```
+   Optional flag: `--fine-tune` to unfreeze the `MobileNetV2` backbone for full fine-tuning.
